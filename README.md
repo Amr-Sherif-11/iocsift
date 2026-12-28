@@ -1,8 +1,16 @@
 # iocsift
 
+[![CI](https://github.com/Amr-Sherif-11/iocsift/actions/workflows/ci.yml/badge.svg)](https://github.com/Amr-Sherif-11/iocsift/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/Amr-Sherif-11/iocsift)](https://github.com/Amr-Sherif-11/iocsift/releases)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
+
 Pull indicators of compromise out of raw text: IP addresses, domains, URLs,
 e-mail addresses, file hashes and CVE IDs. It repairs defanged indicators
 (`hxxp://evil[.]example`) and can defang its own output again for a safe report.
+One file, Python standard library only.
+
+Design notes, measured results and known limits: [WRITEUP.md](WRITEUP.md).
 
 ## The problem
 
@@ -22,7 +30,7 @@ to paste into a firewall rule, a SIEM query, a DNS blocklist or a report.
 | `url` | `http` and `https`, including the path and query |
 | `domain` | bare domains, not repeated when they are already inside a URL or an e-mail |
 | `ipv4` | validated octet by octet, so `1.2.3.999` is rejected |
-| `ipv6` | compressed forms |
+| `ipv6` | the full eight-group form only, for example `2001:0db8:...:7334`; compressed forms such as `2001:db8::1` are not reconstructed (see Limits) |
 | `email` | lowercased |
 | `md5`, `sha1`, `sha256` | 32, 40 and 64 hex characters |
 | `cve` | `CVE-2023-50164`, normalised to upper case |
@@ -40,6 +48,9 @@ git clone https://github.com/Amr-Sherif-11/iocsift.git
 cd iocsift
 python3 iocsift.py --help
 ```
+
+There is nothing to install and nothing to configure. Copy `iocsift.py` onto
+the machine that holds the incident notes and run it there.
 
 ## Usage
 
@@ -68,9 +79,13 @@ python3 iocsift.py incident.txt --only domain --only ipv4 --exclude-private
 | `--exclude-private` | drop addresses that are not globally routable |
 | `--only TYPE` | keep only these types (repeatable) |
 
+Exit code is `0` whether or not anything was found; the count is in the output.
+
 ## Example run
 
-Real output from the included `sample_incident.txt`, a synthetic phishing note:
+Real output of `python3 iocsift.py sample_incident.txt` on 2026-12-28, against
+the included synthetic phishing note. It is byte for byte the committed
+`sample-output.txt`, and CI diffs the two on every push:
 
 ```text
 iocsift 1.0.0 - 13 indicator(s)
@@ -110,13 +125,40 @@ ranges (RFC 5737) instead of real hosts; the tool marks anything that is not
 globally routable so you do not paste a lab address into a production blocklist
 by accident.
 
+## How it works
+
+1. Refang the whole text: six ordered substitutions turn `hxxp` into `http`,
+   `[.]` into `.`, `[at]` into `@` and so on.
+2. Run one regex per indicator type over the cleaned text. IPv4 candidates are
+   re-checked with `ipaddress.IPv4Address`, so an address with an octet above
+   255 is dropped instead of reported.
+3. Mask every URL and e-mail match out of the text, then scan for bare domains,
+   so a host inside a URL is not reported twice. File extensions such as `.exe`
+   are filtered out of the domain pass.
+4. De-duplicate per type in the order found, then print a table, JSON or CSV.
+
 ## Limits
 
 It reads text with patterns. It does not resolve names, check reputation, or
 enrich indicators with whois and GeoIP, and it does not decide whether an
-indicator is malicious, only that it looks like one. Unicode homoglyph domains
-and indicators split across lines are not reconstructed. A hash inside a long
-hex string can be missed, which is usually the right behaviour.
+indicator is malicious, only that it looks like one.
+
+Measured limits, all checked by running the tool:
+
+- **IPv6**: only the full eight-group form is recognised. `2001:db8::1`, `::1`
+  and `::ffff:192.0.2.1` are not reported (the embedded IPv4 of the last one is
+  reported as an IPv4 indicator). IPv6 candidates are also not validated the
+  way IPv4 candidates are.
+- **URL case**: URLs are de-duplicated exactly, so `HTTP://A.example/x` and
+  `http://a.example/x` appear as two indicators. Domains, e-mails and hashes are
+  lowercased first and do de-duplicate.
+- **Long hex strings**: a hash inside a longer hex run is not extracted, because
+  the pattern needs a word boundary on both sides. That is usually the right
+  behaviour for a run of hex bytes, and it means a hash pasted without spacing
+  can be missed.
+- Unicode homoglyph domains and indicators split across two lines are not
+  reconstructed. CIDR blocks are not extracted. The tool exits `0` on an empty
+  result, so a pipeline has to read the count rather than the exit code.
 
 ## Tests
 
@@ -125,7 +167,10 @@ python3 -m unittest discover -p 'test_*.py'
 ```
 
 10 unit tests cover refanging, defanging, each indicator type, the URL and
-e-mail masking, and the non-public address filter.
+e-mail masking, and the non-public address filter. The suite is offline and
+takes under a second. GitHub Actions runs it on Python 3.8 through 3.13 on
+every push and pull request, then diffs the sample run against
+`sample-output.txt`.
 
 ## Authorized use
 
@@ -155,7 +200,11 @@ python3 iocsift.py incident.txt --defang
 python3 iocsift.py incident.txt --only domain --only ipv4 --exclude-private
 ```
 
-**الحدود:** الأداة بتقرا النص بأنماط. مش بتحل أسماء، ولا بتجيب سمعة، ولا بتثري المؤشر بمعلومات whois أو GeoIP، ومش بتقرر إذا كان المؤشر خبيث فعلاً، بس إنه شكله مؤشر. والدومينات اللي فيها حروف مش لاتينية أو المؤشرات المقطوعة على سطرين مش بتتجمع.
+**الحدود:** الأداة بتقرا النص بأنماط. مش بتحل أسماء، ولا بتجيب سمعة، ولا بتثري المؤشر بمعلومات whois أو GeoIP، ومش بتقرر إذا كان المؤشر خبيث فعلاً، بس إنه شكله مؤشر.
+
+والمحدودية المقاسة: الـ IPv6 بتتعرف عليه بالشكل الكامل بس (تمن مجموعات)، فالصيغ المختصرة زي `2001:db8::1` أو `::1` مش بتتطلع. والروابط بتتكرر لو اختلفت حالة الحروف (`HTTP://` مقابل `http://`)، لأن الدومينات والإيميلات والبصمات بس هي اللي بتتحول لحروف صغيرة قبل الحذف المكرر. والهاش جوه سلسلة hex أطول مش بيتطلع. والدومينات اللي فيها حروف مش لاتينية أو المؤشرات المقطوعة على سطرين مش بتتجمع. والأداة بترجع بكود 0 حتى لو ملقيتش حاجة.
+
+**الاختبارات:** 10 اختبارات وحدة، وبتشتغل من غير إنترنت في أقل من ثانية، وGitHub Actions بيشغلها على بايثون 3.8 لحد 3.13 مع كل push.
 
 **الاستخدام المصرح:** على بيانات مصرح لك بالتعامل معها.
 
